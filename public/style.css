@@ -270,6 +270,7 @@ dialog { width: min(560px, 92vw); max-height: 90vh; }
   font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#sec-access, #sec-device { display: flex; flex-direction: column; gap: 12px; }
 .field select {
   font: inherit; font-size: 13px;
   background: var(--bg-2); border: 1px solid var(--line); color: var(--text);

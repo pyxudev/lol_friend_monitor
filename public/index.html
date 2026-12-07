@@ -28,14 +28,10 @@
 <section id="onboard" class="onboard" hidden>
   <div class="panel onboard-card">
     <div class="onboard-body">
-      <h2>はじめる</h2>
-      <p>アカウント（ログイン用のトークン）を作成します。メールアドレスやパスワードは不要です。Riot の ID / パスワードも扱いません。</p>
-      <button id="btn-create" class="btn btn-primary">新しく始める</button>
-      <hr>
-      <h3>別の端末で作成済みの場合</h3>
-      <p>設定画面の「アカウント」に表示されるユーザートークンを貼り付けてください。</p>
+      <h2>アクセストークンを入力</h2>
+      <p>LoL Friend Watcher を起動している PC 以外から開くには、アクセストークンが必要です。PC の画面で「設定」→「スマホから開く」に表示されるトークンを貼り付けてください。</p>
       <div class="manual-add flat">
-        <input id="login-token" type="password" placeholder="lfwu_…" autocomplete="off">
+        <input id="login-token" type="password" placeholder="lfw_…" autocomplete="off">
         <button id="btn-login" class="btn btn-sm">ログイン</button>
       </div>
     </div>
@@ -93,7 +89,7 @@
     <h2>設定</h2>
 
     <label class="field">
-      <span>エージェントの更新間隔（秒）</span>
+      <span>League クライアントを確認する間隔（秒）</span>
       <input id="set-interval" type="number" min="2" max="60" step="1">
     </label>
 
@@ -123,23 +119,13 @@
     <label class="field">
       <span>Discord Webhook URL（任意）</span>
       <input id="set-webhook" type="url" placeholder="https://discord.com/api/webhooks/…">
-      <small>設定するとブラウザを閉じていても通知が届きます。</small>
+      <small>設定するとブラウザを閉じていても通知が届きます（PC で LoL Friend Watcher が動いている間）。</small>
     </label>
 
-    <h3 class="dlg-sec">エージェント（フレンド一覧・オンライン通知）</h3>
-    <small class="sec-note">League クライアントを起動する PC で次のコマンドを実行してください（Node.js 18 以上が必要）。2 回目以降は <code>--server</code> / <code>--token</code> を省略できます。</small>
-    <pre id="agent-cmd" class="code"></pre>
-    <small class="sec-note">npx が使えない場合はリポジトリを clone して実行します。</small>
-    <pre id="agent-cmd-clone" class="code"></pre>
-    <div class="row-actions">
-      <button id="btn-copy-agent" type="button" class="btn btn-sm">コマンドをコピー</button>
-      <button id="btn-rotate-agent" type="button" class="btn btn-sm btn-ghost">トークンを再発行</button>
-    </div>
-
-    <h3 class="dlg-sec">Riot API（エージェント停止中の試合検知）</h3>
+    <h3 class="dlg-sec">Riot API（League クライアント未起動中の試合検知）</h3>
     <label class="field-check">
       <input id="set-riot" type="checkbox">
-      <span>エージェントが動いていないときは Riot API で試合開始を検知する</span>
+      <span>League クライアントを起動していないときは Riot API で試合開始を検知する</span>
     </label>
     <small class="field-note" id="riot-note">監視リストの Riot ID が試合を開始したら通知します（約 1 分間隔。ロビー・キュー中は検知できません）。</small>
     <label class="field">
@@ -166,15 +152,24 @@
       <small><a href="https://developer.riotgames.com/" target="_blank" rel="noopener noreferrer">Riot Developer Portal</a> で発行したキーを入力します。保存時に Riot に問い合わせて有効か確認します。開発用キーは 24 時間で失効するので、Personal API Key の利用をおすすめします。</small>
     </div>
 
-    <h3 class="dlg-sec">アカウント</h3>
-    <small class="sec-note">別の端末やブラウザでログインするときに使います。他人に教えないでください。</small>
-    <div class="manual-add flat">
-      <input id="user-token" type="password" readonly>
-      <button id="btn-copy-user" type="button" class="btn btn-sm">コピー</button>
+    <div id="sec-access" hidden>
+      <h3 class="dlg-sec">スマホから開く</h3>
+      <small class="sec-note">同じ Wi-Fi のスマホなどで次のアドレスを開き、アクセストークンを入力してください。トークンは他人に教えないでください。公共の Wi-Fi では使わないでください。</small>
+      <pre id="access-urls" class="code"></pre>
+      <div class="manual-add flat">
+        <input id="access-token" type="password" readonly>
+        <button id="btn-copy-token" type="button" class="btn btn-sm">コピー</button>
+      </div>
+      <div class="row-actions">
+        <button id="btn-rotate-token" type="button" class="btn btn-sm btn-ghost">トークンを再発行</button>
+      </div>
     </div>
-    <div class="row-actions">
-      <button id="btn-logout" type="button" class="btn btn-sm btn-ghost">ログアウト</button>
-      <button id="btn-delete" type="button" class="btn btn-sm btn-danger">アカウントを削除</button>
+
+    <div id="sec-device" hidden>
+      <h3 class="dlg-sec">この端末</h3>
+      <div class="row-actions">
+        <button id="btn-logout" type="button" class="btn btn-sm btn-ghost">ログアウト</button>
+      </div>
     </div>
 
     <div class="dlg-actions">
