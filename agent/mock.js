@@ -23,7 +23,8 @@ class MockSource {
       availability: i < 4 ? 'chat' : 'offline',
       productId: i === 2 ? 'valorant' : (i === 3 ? 'riot' : 'league_of_legends'),
       statusMessage: i % 3 === 0 ? 'ランク回してます' : '',
-      groupName: i % 2 === 0 ? 'フレンド' : '野良',
+      // フォルダー表示の確認用: 名前付きのグループ、LCU の既定グループ、グループ無しを混ぜる
+      groupName: ['フレンド', '野良', '**Default', ''][i % 4],
       lol: { gameStatus: 'outOfGame', level: 30 + i * 3 },
     }));
     this.tick = 0;

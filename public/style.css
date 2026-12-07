@@ -177,6 +177,25 @@ body {
 }
 .row-remove:hover { color: var(--red); }
 
+/* ---------- フォルダー（フレンドグループ） ---------- */
+.group { border-bottom: 1px solid var(--line); }
+.group:last-child { border-bottom: none; }
+.group-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  position: sticky; top: 0; z-index: 1;
+  padding: 8px 16px; border: none; border-bottom: 1px solid #1b2330;
+  background: var(--panel-2); color: var(--text);
+  font: inherit; font-size: 12.5px; font-weight: 600; letter-spacing: .02em;
+  text-align: left; cursor: pointer;
+}
+.group-head:hover { background: #222d3f; }
+.group-head:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.group-head[aria-expanded="false"] { border-bottom: none; }
+.group-caret { display: inline-block; width: 10px; color: var(--text-dim); transition: transform .15s; }
+.group-head[aria-expanded="true"] .group-caret { transform: rotate(90deg); }
+.group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-count { flex: none; font-size: 11px; font-weight: 400; color: var(--text-dim); }
+
 .empty { color: var(--text-dim); font-size: 12.5px; line-height: 1.7; padding: 18px 16px; margin: 0; }
 
 .manual-add { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }

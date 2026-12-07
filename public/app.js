@@ -214,6 +214,65 @@ function matchFilter(f) {
 
 function isWatched(key) { return S.watched.some((w) => w.key === key); }
 
+/* フォルダー（LCU のフレンドグループ）別の表示 */
+const COLLAPSED_KEY = 'lfw.collapsedGroups';
+const UNGROUPED = '';
+// LCU の既定グループの内部名。表示用の名前に置き換える
+const DEFAULT_GROUP_NAMES = new Set(['**Default', '**default']);
+
+function loadCollapsed() {
+  try { return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')); } catch (_) { return new Set(); }
+}
+function saveCollapsed() {
+  try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsedGroups])); } catch (_) { /* 保存できなくても表示は続ける */ }
+}
+const collapsedGroups = loadCollapsed();
+
+function groupLabel(name) {
+  if (name === UNGROUPED) return '未分類';
+  if (DEFAULT_GROUP_NAMES.has(name)) return '一般';
+  return name;
+}
+
+/** 既定グループ → 名前順 → 未分類 の順に並べる */
+function compareGroups(a, b) {
+  const rank = (n) => (DEFAULT_GROUP_NAMES.has(n) ? 0 : n === UNGROUPED ? 2 : 1);
+  return rank(a) - rank(b) || a.localeCompare(b, 'ja');
+}
+
+function groupFriends(list) {
+  const groups = new Map();
+  for (const f of list) {
+    const name = f.groupName || UNGROUPED;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(f);   // サーバーで並べ替え済みの順（LoL → 他タイトル → オフライン）を保つ
+  }
+  return [...groups.entries()].sort(([a], [b]) => compareGroups(a, b));
+}
+
+function toggleGroup(name) {
+  if (collapsedGroups.has(name)) collapsedGroups.delete(name); else collapsedGroups.add(name);
+  saveCollapsed();
+  renderFriends();
+}
+
+function groupHeader(name, members, open) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'group-head';
+  btn.setAttribute('aria-expanded', String(open));
+  const caret = document.createElement('span'); caret.className = 'group-caret'; caret.textContent = '▸';
+  const label = document.createElement('span'); label.className = 'group-name'; label.textContent = groupLabel(name);
+  const count = document.createElement('span');
+  count.className = 'group-count';
+  const online = members.filter((f) => f.online).length;
+  count.textContent = `${online} / ${members.length}`;
+  count.title = 'オンライン / 人数';
+  btn.append(caret, label, count);
+  btn.onclick = () => toggleGroup(name);
+  return btn;
+}
+
 function renderFriends() {
   const list = S.friends.filter(matchFilter);
   el.countFriends.textContent = `LoL ${S.friends.filter((f) => f.lolOnline).length} / 全${S.friends.length}`;
@@ -229,7 +288,15 @@ function renderFriends() {
   el.friendsEmpty.hidden = true;
 
   const frag = document.createDocumentFragment();
-  for (const f of list) frag.appendChild(friendRow(f));
+  for (const [name, members] of groupFriends(list)) {
+    // 検索中は見つかった人が隠れないよう、たたんだフォルダーも開いて見せる
+    const open = !!query || !collapsedGroups.has(name);
+    const section = document.createElement('div');
+    section.className = 'group';
+    section.appendChild(groupHeader(name, members, open));
+    if (open) for (const f of members) section.appendChild(friendRow(f));
+    frag.appendChild(section);
+  }
   el.friends.appendChild(frag);
 }
 
@@ -261,7 +328,8 @@ function friendRow(f) {
       : (f.inGame ? ' st-queue' : '')));
   st.textContent = statusLabel(f);
   sub.appendChild(st);
-  const extra = [f.level ? `Lv.${f.level}` : '', f.statusMessage, f.groupName].filter(Boolean).join(' · ');
+  // フォルダー名は見出しに出すので、行には出さない
+  const extra = [f.level ? `Lv.${f.level}` : '', f.statusMessage].filter(Boolean).join(' · ');
   if (extra) { const e = document.createElement('span'); e.textContent = ' · ' + extra; sub.appendChild(e); }
 
   main.append(nameLine, sub);
