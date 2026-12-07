@@ -20,8 +20,10 @@ module.exports = handler({
     if (!cfg.watched.some((w) => w.key === key)) {
       if (cfg.watched.length >= MAX_WATCHED) throw new HttpError(400, `監視できるのは ${MAX_WATCHED} 人までです`);
       // フレンド一覧から追加した場合はアイコンなどを引き継ぐ
-      const agent = await redis.getJson(k.agent(uid));
-      const f = agent && Array.isArray(agent.friends) ? agent.friends.find((x) => x.key === key) : null;
+      const [doc, agent] = await redis.mgetJson(k.friends(uid), k.agent(uid));
+      // 旧形式では agent の中にフレンド一覧があった
+      const list = (doc && doc.friends) || (agent && agent.friends) || [];
+      const f = Array.isArray(list) ? list.find((x) => x.key === key) : null;
       cfg.watched.push({
         key,
         name: str(body.name || (f && f.gameName) || key, 64),

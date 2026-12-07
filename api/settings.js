@@ -28,13 +28,15 @@ module.exports = handler({
     // キーが変わったら前回の確認結果とエラーを捨て、次の取得ですぐ確認し直す（通知ログは残す）
     if (keyChanged) {
       const riot = await redis.getJson(users.k.riot(uid));
-      if (riot) await redis.setJson(users.k.riot(uid), { ...riot, players: {}, lastRunAt: 0, lastError: null });
+      if (riot) await users.writeVersioned(uid, [[users.k.riot(uid), { ...riot, players: {}, lastRunAt: 0, lastError: null }]]);
     }
 
     // 「在席」の定義が変わると全員が新規オンライン扱いになりかねないので基準を取り直す
     if (cfg.settings.lolOnly !== beforeLolOnly) {
-      const agent = await redis.getJson(users.k.agent(uid));
-      if (agent) await redis.setJson(users.k.agent(uid), resyncPresence(agent, cfg.settings));
+      const [agent, doc] = await redis.mgetJson(users.k.agent(uid), users.k.friends(uid));
+      // 旧形式では agent の中にフレンド一覧があった
+      const friends = (doc && doc.friends) || (agent && agent.friends) || [];
+      if (agent) await redis.setJson(users.k.agent(uid), resyncPresence(agent, friends, cfg.settings));
     }
     send(res, 200, { settings: users.publicSettings(cfg.settings) });
   },
