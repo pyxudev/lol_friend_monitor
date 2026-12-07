@@ -28,6 +28,7 @@ module.exports = handler({
       try {
         const s = await loadAll(uid);
         if (!s.cfg.watched.length) continue;
+        // フレンド一覧は読まない（loadAll の既定）。Riot チェックに要るのは cfg / agent / riot だけ
         if (await runRiotCheck(uid, s.cfg, s.agent, s.riot)) checked++;
       } catch (e) {
         errors++;

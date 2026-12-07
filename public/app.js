@@ -17,7 +17,9 @@ const el = {
 
 /** 公開リポジトリ（エージェントの配布元） */
 const AGENT_REPO = 'pyxudev/lol_frend_monitor';
-const POLL_MS = 5000;
+// 1 回の取得で Upstash のコマンドを消費するので、見ていないタブは間隔を空ける
+const POLL_VISIBLE_MS = 10000;
+const POLL_HIDDEN_MS = 30000;
 const TOKEN_KEY = 'lfw.token';
 
 let S = {
@@ -212,6 +214,65 @@ function matchFilter(f) {
 
 function isWatched(key) { return S.watched.some((w) => w.key === key); }
 
+/* フォルダー（LCU のフレンドグループ）別の表示 */
+const COLLAPSED_KEY = 'lfw.collapsedGroups';
+const UNGROUPED = '';
+// LCU の既定グループの内部名。表示用の名前に置き換える
+const DEFAULT_GROUP_NAMES = new Set(['**Default', '**default']);
+
+function loadCollapsed() {
+  try { return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')); } catch (_) { return new Set(); }
+}
+function saveCollapsed() {
+  try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsedGroups])); } catch (_) { /* 保存できなくても表示は続ける */ }
+}
+const collapsedGroups = loadCollapsed();
+
+function groupLabel(name) {
+  if (name === UNGROUPED) return '未分類';
+  if (DEFAULT_GROUP_NAMES.has(name)) return '一般';
+  return name;
+}
+
+/** 既定グループ → 名前順 → 未分類 の順に並べる */
+function compareGroups(a, b) {
+  const rank = (n) => (DEFAULT_GROUP_NAMES.has(n) ? 0 : n === UNGROUPED ? 2 : 1);
+  return rank(a) - rank(b) || a.localeCompare(b, 'ja');
+}
+
+function groupFriends(list) {
+  const groups = new Map();
+  for (const f of list) {
+    const name = f.groupName || UNGROUPED;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(f);   // サーバーで並べ替え済みの順（LoL → 他タイトル → オフライン）を保つ
+  }
+  return [...groups.entries()].sort(([a], [b]) => compareGroups(a, b));
+}
+
+function toggleGroup(name) {
+  if (collapsedGroups.has(name)) collapsedGroups.delete(name); else collapsedGroups.add(name);
+  saveCollapsed();
+  renderFriends();
+}
+
+function groupHeader(name, members, open) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'group-head';
+  btn.setAttribute('aria-expanded', String(open));
+  const caret = document.createElement('span'); caret.className = 'group-caret'; caret.textContent = '▸';
+  const label = document.createElement('span'); label.className = 'group-name'; label.textContent = groupLabel(name);
+  const count = document.createElement('span');
+  count.className = 'group-count';
+  const online = members.filter((f) => f.online).length;
+  count.textContent = `${online} / ${members.length}`;
+  count.title = 'オンライン / 人数';
+  btn.append(caret, label, count);
+  btn.onclick = () => toggleGroup(name);
+  return btn;
+}
+
 function renderFriends() {
   const list = S.friends.filter(matchFilter);
   el.countFriends.textContent = `LoL ${S.friends.filter((f) => f.lolOnline).length} / 全${S.friends.length}`;
@@ -227,7 +288,15 @@ function renderFriends() {
   el.friendsEmpty.hidden = true;
 
   const frag = document.createDocumentFragment();
-  for (const f of list) frag.appendChild(friendRow(f));
+  for (const [name, members] of groupFriends(list)) {
+    // 検索中は見つかった人が隠れないよう、たたんだフォルダーも開いて見せる
+    const open = !!query || !collapsedGroups.has(name);
+    const section = document.createElement('div');
+    section.className = 'group';
+    section.appendChild(groupHeader(name, members, open));
+    if (open) for (const f of members) section.appendChild(friendRow(f));
+    frag.appendChild(section);
+  }
   el.friends.appendChild(frag);
 }
 
@@ -259,7 +328,8 @@ function friendRow(f) {
       : (f.inGame ? ' st-queue' : '')));
   st.textContent = statusLabel(f);
   sub.appendChild(st);
-  const extra = [f.level ? `Lv.${f.level}` : '', f.statusMessage, f.groupName].filter(Boolean).join(' · ');
+  // フォルダー名は見出しに出すので、行には出さない
+  const extra = [f.level ? `Lv.${f.level}` : '', f.statusMessage].filter(Boolean).join(' · ');
   if (extra) { const e = document.createElement('span'); e.textContent = ' · ' + extra; sub.appendChild(e); }
 
   main.append(nameLine, sub);
@@ -581,8 +651,37 @@ syncNotifyButton();
 
 const seenAlerts = new Set();
 let firstState = true;
+let stateVersion = '';     // サーバーの表示バージョン。同じ間は軽い応答だけが返る
+let lastRiotAskAt = 0;     // 最後に Riot API のチェックを頼んだ時刻（このブラウザの時計）
+const RIOT_ASK_MS = 60000; // サーバー側の確認間隔（riot.js の RIOT_INTERVAL_MS）に合わせる
+
+/** 表示内容が変わっていないときの軽い応答。エージェントの生存状態だけを更新する */
+function applyLiveness(data) {
+  const connected = !!data.agent.connected;
+  // 停止扱いから復帰したときは、フレンド一覧などを捨てているので次回は全体を読み直す
+  if ((connected && !S.agent.connected) || (data.agent.alive && !S.agent.alive)) stateVersion = '';
+  S.agent = { ...S.agent, alive: !!data.agent.alive, connected, lastPushAt: data.agent.lastPushAt };
+  if (!S.agent.alive) { S.agent.mock = false; S.agent.error = null; }
+  if (!connected) { S.friends = []; S.me = null; }
+  S.riot = { ...S.riot, active: !!S.riot.available && !!S.riot.enabled && !connected };
+  render();
+}
+
+function stateUrl() {
+  const params = new URLSearchParams();
+  if (stateVersion) params.set('v', stateVersion);
+  // Riot API で監視中なら約 1 分に 1 回だけ全体の読み直しとチェックを頼む
+  if (S.riot.active && Date.now() - lastRiotAskAt >= RIOT_ASK_MS) {
+    params.set('riot', '1');
+    lastRiotAskAt = Date.now();
+  }
+  const qs = params.toString();
+  return qs ? `/api/state?${qs}` : '/api/state';
+}
 
 function applyState(data) {
+  if (data.unchanged) { applyLiveness(data); return; }
+  stateVersion = data.v || '';
   // 新しいアラートだけ通知する（初回取得分は既読扱い）
   for (const a of [...(data.alerts || [])].reverse()) {
     if (seenAlerts.has(a.id)) continue;
@@ -598,14 +697,23 @@ let pollTimer = null;
 async function pollState() {
   clearTimeout(pollTimer);
   try {
-    applyState(await api('/api/state'));
+    applyState(await api(stateUrl()));
   } catch (e) {
     if (!getToken()) return;
     el.conn.className = 'conn conn-off';
     el.connText.textContent = 'サーバーに再接続中…';
   }
-  if (getToken()) pollTimer = setTimeout(pollState, POLL_MS);
+  if (getToken()) pollTimer = setTimeout(pollState, pollInterval());
 }
+
+function pollInterval() {
+  return document.visibilityState === 'hidden' ? POLL_HIDDEN_MS : POLL_VISIBLE_MS;
+}
+
+// タブに戻ってきたら、次の定期取得を待たずにすぐ最新にする
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && getToken() && !el.app.hidden) pollState();
+});
 
 /* ---------------------------------------------------------- ログイン */
 
@@ -625,12 +733,15 @@ function start() {
   showApp(true);
   firstState = true;
   seenAlerts.clear();
+  stateVersion = '';
+  lastRiotAskAt = 0;
   pollState();
 }
 
 function logout(message) {
   setToken('');
   clearTimeout(pollTimer);
+  stateVersion = '';
   account = null;
   S = { ...S, friends: [], watched: [], alerts: [] };
   showApp(false);

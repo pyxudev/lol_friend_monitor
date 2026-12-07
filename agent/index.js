@@ -22,8 +22,8 @@ const os = require('os');
 const path = require('path');
 const { LcuClient } = require('./lcu');
 const { MockSource } = require('./mock');
+const { urgentSignature, shouldPush, heartbeatOnly } = require('./schedule');
 
-const HEARTBEAT_MS = 60000;   // 状態が変わらなくてもこの間隔で送る（サーバーは 180 秒途切れると停止扱い）
 const CONFIG_DIR = path.join(os.homedir(), '.lol-friend-watcher');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'agent.json');
 
@@ -143,9 +143,15 @@ async function main() {
   const state = { me: null };
   let interval = 5000;
   let lastSig = null;
+  let lastUrgentSig = null;
   let lastPushAt = 0;
   let lastConnected = null;
   let failures = 0;
+  let watchedKeys = null;   // サーバーが教えてくれる監視中のキー（Set）
+  let serverHeartbeat = false;   // サーバーが { heartbeat: true } を受け付けるか
+  let lastFullAt = 0;
+  let cfgVersion = null;         // 最後に全体を送ったときの監視リスト・設定のバージョン
+  let forceFull = false;         // 監視リストなどが変わったので、次の回は待たずに全体を送る
 
   for (;;) {
     const payload = await collect(state);
@@ -157,19 +163,36 @@ async function main() {
     }
 
     const sig = JSON.stringify(payload);
+    const urgentSig = urgentSignature(payload, watchedKeys);
     const now = Date.now();
-    if (sig !== lastSig || now - lastPushAt >= HEARTBEAT_MS) {
+    const cur = { sig, urgentSig, now };
+    const last = { sig: lastSig, urgentSig: lastUrgentSig, pushedAt: lastPushAt };
+    if (forceFull || shouldPush(cur, last)) {
       try {
-        const r = await push(payload);
-        lastSig = sig;
-        lastPushAt = now;
+        if (!forceFull && heartbeatOnly(cur, last, { serverSupports: serverHeartbeat, lastFullAt })) {
+          // 内容が変わっていないので、フレンド一覧は送らず生存だけ伝える（サーバーの転送量の節約）
+          const r = await push({ heartbeat: true, connected: payload.connected });
+          lastPushAt = now;
+          if (typeof r.cfgVersion === 'string' && r.cfgVersion !== cfgVersion) forceFull = true;
+        } else {
+          const r = await push(payload);
+          lastSig = sig;
+          lastPushAt = now;
+          lastFullAt = now;
+          forceFull = false;
+          cfgVersion = typeof r.cfgVersion === 'string' ? r.cfgVersion : null;
+          serverHeartbeat = r.heartbeat === true;
+          if (Array.isArray(r.watchedKeys)) watchedKeys = new Set(r.watchedKeys.map(String));
+          // 監視リストが変わった可能性があるので、受け取ったキーで基準を取り直す
+          lastUrgentSig = urgentSignature(payload, watchedKeys);
+          if (r.alerts) console.log(`[agent] 通知 ${r.alerts} 件`);
+          if (r.pollIntervalMs && r.pollIntervalMs !== interval) {
+            interval = r.pollIntervalMs;
+            console.log(`[agent] 更新間隔: ${interval / 1000} 秒`);
+          }
+        }
         if (failures) console.log('[agent] サーバーへの送信が復旧しました');
         failures = 0;
-        if (r.alerts) console.log(`[agent] 通知 ${r.alerts} 件`);
-        if (r.pollIntervalMs && r.pollIntervalMs !== interval) {
-          interval = r.pollIntervalMs;
-          console.log(`[agent] 更新間隔: ${interval / 1000} 秒`);
-        }
       } catch (e) {
         if (e.fatal) {
           console.error(`[agent] ${e.message}`);
