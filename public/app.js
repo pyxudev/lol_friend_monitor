@@ -15,16 +15,15 @@ const el = {
   app: $('#app'), onboard: $('#onboard'),
 };
 
-/** 公開リポジトリ（エージェントの配布元） */
-const AGENT_REPO = 'pyxudev/lol_frend_monitor';
-// 1 回の取得で Upstash のコマンドを消費するので、見ていないタブは間隔を空ける
-const POLL_VISIBLE_MS = 10000;
-const POLL_HIDDEN_MS = 30000;
-const TOKEN_KEY = 'lfw.token';
+// 同じ PC（または LAN）のサーバーから取るだけなので短い間隔でよい。見ていないタブは少し空ける
+const POLL_VISIBLE_MS = 3000;
+const POLL_HIDDEN_MS = 10000;
+/** LAN の端末（スマホなど）で使うアクセストークンの保存先。この PC のブラウザでは使わない */
+const TOKEN_KEY = 'lfw.accessToken';
 
 let S = {
   friends: [], watched: [], alerts: [], settings: {}, me: null,
-  agent: { alive: false, connected: false, mock: false, error: null },
+  lcu: { connected: false, mock: false, error: null },
   riot: { available: false, enabled: false, active: false, players: {} },
 };
 let filter = 'all';
@@ -174,31 +173,27 @@ function setBanner(text, kind) {
 }
 
 function renderConn() {
-  const a = S.agent;
+  const c = S.lcu;
   const r = S.riot;
   let cls = 'conn-off';
-  let text = '未接続';
-  if (a.connected) {
-    cls = a.mock ? 'conn-mock' : 'conn-on';
-    text = a.mock ? 'モックエージェント（デモデータ）' : 'League クライアントに接続中';
+  let text = 'クライアント未起動';
+  if (c.connected) {
+    cls = c.mock ? 'conn-mock' : 'conn-on';
+    text = c.mock ? 'モック（デモデータ）' : 'League クライアントに接続中';
   } else if (r.active) {
     cls = 'conn-riot';
     text = 'Riot API で試合を監視中';
-  } else if (a.alive) {
-    text = 'エージェント稼働中（クライアント未起動）';
   }
   el.conn.className = `conn ${cls}`;
   el.connText.textContent = text;
 
   const riotNote = r.active ? ' それまでは Riot API で監視中のプレイヤーの試合開始だけを検知します（約 1 分間隔）。' : '';
-  if (a.connected && a.mock) {
-    setBanner('モックエージェントのデモデータを表示しています。実データを使うには League クライアントを起動した PC で --mock を付けずにエージェントを起動してください。', 'info');
-  } else if (a.connected) {
-    setBanner(r.lastError && r.active ? `Riot API: ${r.lastError}` : '');
-  } else if (a.alive) {
-    setBanner(`${a.error || 'League クライアントに接続できません'} — League クライアントを起動してログインすると自動で接続します。${riotNote}`);
+  if (c.connected && c.mock) {
+    setBanner('モックのデモデータを表示しています。実データを使うには --mock を付けずに起動してください。', 'info');
+  } else if (c.connected) {
+    setBanner('');
   } else {
-    setBanner(`エージェントが動いていません。フレンド一覧とオンライン通知には、League クライアントを起動する PC でエージェントを動かす必要があります（右上の「設定」→「エージェント」）。${riotNote}`
+    setBanner(`${c.error || 'League クライアントに接続できません'} — League クライアントを起動してログインすると自動で接続します。${riotNote}`
       + (r.active && r.lastError ? ` [Riot API: ${r.lastError}]` : ''), 'info');
   }
 }
@@ -282,7 +277,7 @@ function renderFriends() {
     el.friendsEmpty.hidden = false;
     el.friendsEmpty.textContent = S.friends.length
       ? '条件に合うフレンドがいません。'
-      : (S.agent.connected ? 'フレンドが見つかりませんでした。' : 'エージェントが League クライアントに接続するとフレンドが表示されます。');
+      : (S.lcu.connected ? 'フレンドが見つかりませんでした。' : 'League クライアントを起動するとフレンドが表示されます。');
     return;
   }
   el.friendsEmpty.hidden = true;
@@ -384,7 +379,7 @@ function renderWatched() {
     } else if (S.riot.active && !w.tag) {
       sub.textContent = 'タグが無いため Riot API で確認できません';
     } else {
-      sub.textContent = S.agent.connected ? 'フレンドリストに未確認' : '状態不明（エージェント停止中）';
+      sub.textContent = S.lcu.connected ? 'フレンドリストに未確認' : '状態不明（League クライアント未起動）';
     }
     main.append(nameLine, sub);
 
@@ -433,11 +428,12 @@ async function api(path, opts = {}) {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
+      'X-LFW': '1',   // サーバーはこのヘッダーの無い API 呼び出しを拒否する（別サイトからの送信対策）
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   });
-  if (res.status === 401 && token && opts.token === undefined) {
-    logout('ログインの有効期限が切れたか、アカウントが削除されました');
+  if (res.status === 401 && running && opts.token === undefined) {
+    logout('アクセストークンが無効です。PC の画面の「設定」→「スマホから開く」で最新のトークンを確認してください');
     throw new Error('ログインが必要です');
   }
   if (!res.ok) {
@@ -484,28 +480,31 @@ async function manualAdd() {
     el.manualName.value = '';
     renderWatched(); renderFriends();
     toast(`${raw} を追加しました`, tag.trim()
-      ? 'フレンドリスト上の名前と一致したとき、またはエージェント停止中は Riot API で試合開始を検知したときに通知します'
+      ? 'フレンドリスト上の名前と一致したとき、または League クライアント未起動中は Riot API で試合開始を検知したときに通知します'
       : 'タグ（#以降）が無いと Riot API での検知はできません', 'info');
   } catch (e) { toast('追加に失敗しました', e.message, 'err'); }
 }
 
 /* ------------------------------------------------------------- 設定 UI */
 
-let account = null;
+let session = { local: false };   // この PC のブラウザか（/api/session）
+let access = null;                 // スマホから開くための URL とトークン（この PC でだけ取れる）
 
-function agentCommands() {
-  const tok = (account && account.agentToken) || '<エージェントトークン>';
-  const args = `--server ${location.origin} --token ${tok}`;
-  return {
-    npx: `npx -y github:${AGENT_REPO} ${args}`,
-    clone: `git clone https://github.com/${AGENT_REPO}.git\ncd ${AGENT_REPO.split('/')[1]}\nnpm run agent -- ${args}`,
-  };
-}
-
-function renderAgentCommands() {
-  const c = agentCommands();
-  $('#agent-cmd').textContent = c.npx;
-  $('#agent-cmd-clone').textContent = c.clone;
+/** 「スマホから開く」欄。この PC のブラウザでだけ表示する */
+async function renderAccess() {
+  $('#sec-access').hidden = !session.local;
+  $('#sec-device').hidden = session.local;
+  if (!session.local) return;
+  try {
+    access = await api('/api/access');
+  } catch (e) {
+    $('#access-urls').textContent = `確認できませんでした: ${e.message}`;
+    return;
+  }
+  $('#access-urls').textContent = access.lan
+    ? (access.urls.length ? access.urls.join('\n') : 'LAN のアドレスが見つかりません（ネットワークに接続しているか確認してください）')
+    : '--host 127.0.0.1 で起動しているため、この PC 以外からは開けません';
+  $('#access-token').value = access.token;
 }
 
 async function copyText(text, label) {
@@ -530,28 +529,21 @@ async function openSettings() {
   $('#btn-clear-riotkey').hidden = !S.settings.riotApiKey;
   $('#riot-note').textContent = '監視リストの Riot ID が試合を開始したら通知します（約 1 分間隔。ロビー・キュー中は検知できません）。'
     + (S.settings.riotApiKey ? '' : '下の欄に Riot API キーを登録すると使えます。');
-  $('#user-token').value = getToken();
-  renderAgentCommands();
   el.dlg.showModal();
-  try {
-    account = await api('/api/account');
-    renderAgentCommands();
-  } catch (_) {}
+  await renderAccess();
 }
 
-$('#btn-copy-agent').onclick = () => copyText(agentCommands().npx, 'コマンド');
-$('#btn-copy-user').onclick = () => copyText(getToken(), 'ユーザートークン');
-$('#btn-rotate-agent').onclick = async () => {
-  if (!confirm('エージェントトークンを再発行しますか？\n今動いているエージェントは停止するので、新しいトークンで起動し直す必要があります。')) return;
+$('#btn-copy-token').onclick = () => access && copyText(access.token, 'アクセストークン');
+$('#btn-rotate-token').onclick = async () => {
+  if (!confirm('アクセストークンを再発行しますか？\nスマホなど、ほかの端末は新しいトークンで入り直す必要があります。')) return;
   try {
-    const r = await api('/api/agent/token', { method: 'POST' });
-    account = { ...(account || {}), agentToken: r.agentToken };
-    renderAgentCommands();
-    toast('エージェントトークンを再発行しました', null, 'info');
+    await api('/api/access/rotate', { method: 'POST' });
+    await renderAccess();
+    toast('アクセストークンを再発行しました', null, 'info');
   } catch (e) { toast('再発行に失敗しました', e.message, 'err'); }
 };
 $('#btn-clear-riotkey').onclick = async () => {
-  if (!confirm('登録した Riot API キーを削除しますか？\nエージェント停止中の試合検知が止まります。')) return;
+  if (!confirm('登録した Riot API キーを削除しますか？\nLeague クライアントを起動していないときの試合検知が止まります。')) return;
   try {
     const r = await api('/api/settings', { method: 'PUT', body: JSON.stringify({ riotApiKey: '' }) });
     S.settings = r.settings;
@@ -562,17 +554,9 @@ $('#btn-clear-riotkey').onclick = async () => {
   } catch (e) { toast('削除に失敗しました', e.message, 'err'); }
 };
 $('#btn-logout').onclick = () => {
-  if (!confirm('ログアウトしますか？\nユーザートークンを控えていないと、このアカウントに戻れなくなります。')) return;
+  if (!confirm('この端末からログアウトしますか？\nもう一度開くには、PC の画面に表示されるアクセストークンが必要です。')) return;
   el.dlg.close();
   logout();
-};
-$('#btn-delete').onclick = async () => {
-  if (!confirm('アカウントを削除しますか？\n監視リスト・設定・通知ログがすべて削除され、元に戻せません。')) return;
-  try {
-    await api('/api/account', { method: 'DELETE' });
-    el.dlg.close();
-    logout('アカウントを削除しました');
-  } catch (e) { toast('削除に失敗しました', e.message, 'err'); }
 };
 
 el.dlg.addEventListener('close', async () => {
@@ -651,37 +635,8 @@ syncNotifyButton();
 
 const seenAlerts = new Set();
 let firstState = true;
-let stateVersion = '';     // サーバーの表示バージョン。同じ間は軽い応答だけが返る
-let lastRiotAskAt = 0;     // 最後に Riot API のチェックを頼んだ時刻（このブラウザの時計）
-const RIOT_ASK_MS = 60000; // サーバー側の確認間隔（riot.js の RIOT_INTERVAL_MS）に合わせる
-
-/** 表示内容が変わっていないときの軽い応答。エージェントの生存状態だけを更新する */
-function applyLiveness(data) {
-  const connected = !!data.agent.connected;
-  // 停止扱いから復帰したときは、フレンド一覧などを捨てているので次回は全体を読み直す
-  if ((connected && !S.agent.connected) || (data.agent.alive && !S.agent.alive)) stateVersion = '';
-  S.agent = { ...S.agent, alive: !!data.agent.alive, connected, lastPushAt: data.agent.lastPushAt };
-  if (!S.agent.alive) { S.agent.mock = false; S.agent.error = null; }
-  if (!connected) { S.friends = []; S.me = null; }
-  S.riot = { ...S.riot, active: !!S.riot.available && !!S.riot.enabled && !connected };
-  render();
-}
-
-function stateUrl() {
-  const params = new URLSearchParams();
-  if (stateVersion) params.set('v', stateVersion);
-  // Riot API で監視中なら約 1 分に 1 回だけ全体の読み直しとチェックを頼む
-  if (S.riot.active && Date.now() - lastRiotAskAt >= RIOT_ASK_MS) {
-    params.set('riot', '1');
-    lastRiotAskAt = Date.now();
-  }
-  const qs = params.toString();
-  return qs ? `/api/state?${qs}` : '/api/state';
-}
 
 function applyState(data) {
-  if (data.unchanged) { applyLiveness(data); return; }
-  stateVersion = data.v || '';
   // 新しいアラートだけ通知する（初回取得分は既読扱い）
   for (const a of [...(data.alerts || [])].reverse()) {
     if (seenAlerts.has(a.id)) continue;
@@ -694,16 +649,18 @@ function applyState(data) {
 }
 
 let pollTimer = null;
+let running = false;
 async function pollState() {
   clearTimeout(pollTimer);
   try {
-    applyState(await api(stateUrl()));
+    applyState(await api('/api/state'));
   } catch (e) {
-    if (!getToken()) return;
+    if (!running) return;
     el.conn.className = 'conn conn-off';
-    el.connText.textContent = 'サーバーに再接続中…';
+    el.connText.textContent = 'LoL Friend Watcher に再接続中…';
+    setBanner('LoL Friend Watcher に接続できません。PC で起動しているか（npm start）を確認してください。');
   }
-  if (getToken()) pollTimer = setTimeout(pollState, pollInterval());
+  if (running) pollTimer = setTimeout(pollState, pollInterval());
 }
 
 function pollInterval() {
@@ -712,7 +669,7 @@ function pollInterval() {
 
 // タブに戻ってきたら、次の定期取得を待たずにすぐ最新にする
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && getToken() && !el.app.hidden) pollState();
+  if (document.visibilityState === 'visible' && running) pollState();
 });
 
 /* ---------------------------------------------------------- ログイン */
@@ -731,46 +688,45 @@ function showApp(loggedIn) {
 
 function start() {
   showApp(true);
+  running = true;
   firstState = true;
   seenAlerts.clear();
-  stateVersion = '';
-  lastRiotAskAt = 0;
   pollState();
 }
 
+/** アクセストークンが無効になった（再発行された）ときや、ログアウトしたとき */
 function logout(message) {
   setToken('');
+  running = false;
   clearTimeout(pollTimer);
-  stateVersion = '';
-  account = null;
   S = { ...S, friends: [], watched: [], alerts: [] };
   showApp(false);
   if (message) toast(message, null, 'info');
 }
 
-$('#btn-create').onclick = async () => {
-  try {
-    const r = await api('/api/account', { method: 'POST', token: '' });
-    setToken(r.userToken);
-    account = { agentToken: r.agentToken };
-    start();
-    toast('アカウントを作成しました', '次に「設定」→「エージェント」のコマンドを PC で実行してください', 'info');
-    setTimeout(openSettings, 400);
-  } catch (e) { toast('作成に失敗しました', e.message, 'err'); }
-};
-
 async function login() {
   const t = $('#login-token').value.trim();
   if (!t) return;
   try {
-    await api('/api/account', { token: t });
+    await api('/api/session', { token: t });
     setToken(t);
     $('#login-token').value = '';
+    session = { local: false };
     start();
   } catch (e) { toast('ログインに失敗しました', e.message, 'err'); }
 }
 $('#btn-login').onclick = login;
 $('#login-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
 
+/** 起動時: この PC ならそのまま、LAN の端末なら保存済みのトークンで入る */
+async function boot() {
+  try {
+    session = await api('/api/session');
+    start();
+  } catch (_) {
+    showApp(false);
+  }
+}
+
 setInterval(renderAlerts, 30000); // 「〜分前」表示を更新
-if (getToken()) start(); else showApp(false);
+boot();
